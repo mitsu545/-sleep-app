@@ -284,8 +284,13 @@ function rebuild(ss) {
   const drink = safe("禁酒アプリ_db", readDrink, {});
   const mind = safe("マインドフルネスの記録", readMindful, { start: null, minutes: {}, mood: {} });
 
-  const keys = Object.keys(sleep).concat(Object.keys(inp.byDate))
-    .filter((k, i, a) => a.indexOf(k) === i).sort();
+  // 行を作る日：どれか1つでも記録がある日（睡眠・朝の入力・気分。瞑想と飲酒は「前日の〜」なので翌日の行）
+  // 未来の日付（今日の飲酒・瞑想 → 明日の行）は作らない
+  const today = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
+  const keys = Object.keys(sleep)
+    .concat(Object.keys(inp.byDate), Object.keys(mind.mood))
+    .concat(Object.keys(mind.minutes).map(k => addDays(k, 1)), Object.keys(drink).map(k => addDays(k, 1)))
+    .filter((k, i, a) => k <= today && a.indexOf(k) === i).sort();
   const header = ["日付", "曜日", "週", "就床時刻", "起床時刻", "在床時間_分", "睡眠時間_分", "睡眠効率_%",
     "中途覚醒_回", "自己評価_1to5", "寝室平均温度_℃", "寝室平均湿度_%", "前夜の飲酒_1or0", "前日の瞑想_分", "当日の気分_平均"]
     .concat(inp.items.map(n => n + "_1or0"), ["今週の取り組み", "要確認"]);
