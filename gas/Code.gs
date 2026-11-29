@@ -10,7 +10,7 @@ const TZ = "Asia/Tokyo";
 const SRC = {
   temp: { id: "1j2KEg2Zt-DYyGMRcyaLYu-wyJa5uihp_LI3zjFw74M4", sheet: "温湿度ログ", device: "寝室用" },
   sober: { id: "1UbA41TZLzJPTDOPNTnQPIis1DsPAO3PBQREyEYezzbE", sheet: "バックアップ", label: "データ(JSON)" },
-  mindful: { id: "1k2farFGFWyqg0AT_ky4BPs1DlaEL5J_Fjq-yiqJQRe8", sheet: "記録" }
+  mindful: { id: "1k2farFGFWyqg0AT_ky4BPs1DlaEL5J_Fjq-yiqJQRe8", sheet: "記録", diary: "日記" }
 };
 
 // アプリと統合係が書くタブ（このスプシの中。なければ自動で作る）
@@ -31,6 +31,9 @@ const DICT = [
   ["前夜の飲酒_1or0", "1＝前日に飲酒、0＝休肝日、空欄＝記録なし"],
   ["前日の瞑想_分", "前日に瞑想した合計時間。0＝しなかった、空欄＝記録を始める前"],
   ["当日の気分_平均", "その日に記録した気分（1〜5、5 が最高）の平均。瞑想直後の記録は除く。空欄＝記録なし"],
+  ["瞑想の前後差_点", "その日の瞑想の「終わった後の気分 − 始める前の気分」（1〜5 の差）。何回かした日は平均。プラス＝瞑想で気分が上がった。空欄＝瞑想なし（前後どちらかが欠けた回は除く）"],
+  ["体調_1to3", "その日の夜に記録した体調。3＝良い、2＝ふつう、1＝悪い。何回か記録した日は最後の値。夜中 0〜4 時の記録は前の日に入る。空欄＝記録なし。※同じ行の睡眠は前の夜、体調・日記はその日の夜の分"],
+  ["日記_1or0", "その日に日記（本文）を書いたか。1＝書いた、空欄＝書いていない"],
   ["〇〇_1or0（耳栓など）", "昨夜それを使ったか。1＝使った、0＝使っていない、空欄＝未入力"],
   ["今週の取り組み", "その週に試していること"],
   ["要確認", "記録ミスの可能性がある行。分析では注意する"]
@@ -250,16 +253,20 @@ function saveAdvice(ss, req) {
 
 // ==== 統合係 ====
 
-// 統合タブが古いか（睡眠日別の最新日が、統合の最終行より新しい）
+// 統合タブが古いか（睡眠日別の最新日の睡眠が、統合にまだ入っていない）
+// ※気分や日記だけの行も作るので「最終行の日付」では判定できない。最終列「要確認」の「睡眠データなし」で見る
 function isStale(ss) {
   const m = ss.getSheetByName(TAB.merged);
   if (!m || m.getLastRow() < 2) return true;
-  const last = toDateKey(m.getRange(m.getLastRow(), 1).getValue());
   const s = ss.getSheetByName(SHEET_NAME);
   if (!s || s.getLastRow() < 1) return false;
   const latest = s.getRange(1, 1, s.getLastRow(), 1).getValues()
     .map(r => toDateKey(r[0], ss.getSpreadsheetTimeZone())).filter(Boolean).sort().pop();
-  return !!latest && (!last || latest > last);
+  if (!latest) return false;
+  const n = m.getLastRow() - 1;
+  const keys = m.getRange(2, 1, n, 1).getValues();
+  const marks = m.getRange(2, m.getLastColumn(), n, 1).getValues();
+  return !keys.some((r, i) => toDateKey(r[0]) === latest && String(marks[i][0]) !== "睡眠データなし");
 }
 
 // 統合タブをまるごと作り直す。読めなかった元データは空欄にして、注意書きを返す
@@ -282,21 +289,22 @@ function rebuild(ss) {
   readTable(ss.getSheetByName(TAB.week)).rows.forEach(r => { weeks[String(r[0])] = String(r[2]); });
   const temps = safe("温湿度ログ", readTemps, {});
   const drink = safe("禁酒アプリ_db", readDrink, {});
-  const mind = safe("マインドフルネスの記録", readMindful, { start: null, minutes: {}, mood: {} });
+  const mind = safe("マインドフルネスの記録", readMindful, { start: null, minutes: {}, mood: {}, gap: {}, days: {} });
+  const diary = safe("日記", readDiary, {});
 
-  // 行を作る日：どれか1つでも記録がある日（睡眠・朝の入力・気分。瞑想と飲酒は「前日の〜」なので翌日の行）
-  // 未来の日付（今日の飲酒・瞑想 → 明日の行）は作らない
-  const today = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
-  const keys = Object.keys(sleep)
-    .concat(Object.keys(inp.byDate), Object.keys(mind.mood))
-    .concat(Object.keys(mind.minutes).map(k => addDays(k, 1)), Object.keys(drink).map(k => addDays(k, 1)))
-    .filter((k, i, a) => k <= today && a.indexOf(k) === i).sort();
+  // 行を作る日：睡眠・朝の入力・マインドフルネス・日記のどれか 1 つでも記録がある日
+  // （温湿度・飲酒はほぼ毎日あるので、行を作る理由にはしない）
+  const keys = Object.keys(sleep).concat(Object.keys(inp.byDate), Object.keys(mind.days), Object.keys(diary))
+    .filter((k, i, a) => a.indexOf(k) === i).sort();
   const header = ["日付", "曜日", "週", "就床時刻", "起床時刻", "在床時間_分", "睡眠時間_分", "睡眠効率_%",
-    "中途覚醒_回", "自己評価_1to5", "寝室平均温度_℃", "寝室平均湿度_%", "前夜の飲酒_1or0", "前日の瞑想_分", "当日の気分_平均"]
+    "中途覚醒_回", "自己評価_1to5", "寝室平均温度_℃", "寝室平均湿度_%", "前夜の飲酒_1or0", "前日の瞑想_分", "当日の気分_平均",
+    "瞑想の前後差_点", "体調_1to3", "日記_1or0"]
     .concat(inp.items.map(n => n + "_1or0"), ["今週の取り組み", "要確認"]);
+  const avg = list => (list && list.length ? round1(list.reduce((a, b) => a + b, 0) / list.length) : "");
   const rows = keys.map(k => {
     const s = sleep[k] || {};
     const i = inp.byDate[k];
+    const dy = diary[k];
     const prev = addDays(k, -1);
     const room = roomAverage(temps, k, s.bed, s.wake);
     const d = drink[prev];
@@ -307,7 +315,10 @@ function rebuild(ss) {
       room.temp, room.hum,
       d === "drank" ? 1 : d === "sober" ? 0 : "",
       mind.start && prev >= mind.start ? (mind.minutes[prev] || 0) : "",
-      mind.mood[k] ? round1(mind.mood[k].reduce((a, b) => a + b, 0) / mind.mood[k].length) : ""
+      avg(mind.mood[k]),
+      avg(mind.gap[k]),
+      dy ? blank(dy.cond) : "",
+      dy && dy.text ? 1 : ""
     ].concat(
       inp.items.map(n => (i ? blank(i.checks[n]) : "")),
       [weeks[isoWeek(k)] || "", flags(sleep[k])]
@@ -367,7 +378,8 @@ function readDrink() {
   return JSON.parse(String(row[1])).log || {};
 }
 
-// マインドフルネスの記録：日付ごとの瞑想時間と、気分（quick と pre。瞑想直後の post は除く）
+// マインドフルネスの記録：日付ごとの瞑想時間・気分（quick と pre。瞑想直後の post は除く）・
+// 瞑想の前後差（post − pre。session_id でペアにし、pre の日に入れる）・記録がある日
 function readMindful() {
   const sh = SpreadsheetApp.openById(SRC.mindful.id).getSheetByName(SRC.mindful.sheet);
   if (!sh) throw new Error("タブ「" + SRC.mindful.sheet + "」がありません");
@@ -376,23 +388,56 @@ function readMindful() {
   const c = { t: head.indexOf("timestamp"), type: head.indexOf("type"), score: head.indexOf("score"),
     sid: head.indexOf("session_id"), dur: head.indexOf("duration_min") };
   if (c.t < 0) throw new Error("timestamp の列がありません");
-  const res = { start: null, minutes: {}, mood: {} };
-  const sessions = {};
+  const res = { start: null, minutes: {}, mood: {}, gap: {}, days: {} };
+  const sessions = {}, pairs = {};
   values.forEach(r => {
     const t = r[c.t] instanceof Date ? r[c.t] : new Date(String(r[c.t]));
     if (isNaN(t.getTime())) return;
     const k = Utilities.formatDate(t, TZ, "yyyy-MM-dd");
     if (!res.start || k < res.start) res.start = k;
+    res.days[k] = true;
     const type = String(r[c.type]).trim();
     const score = num(r[c.score]);
     if ((type === "quick" || type === "pre") && score !== null) (res.mood[k] = res.mood[k] || []).push(score);
     const sid = c.sid >= 0 ? String(r[c.sid]).trim() : "";
     const dur = c.dur >= 0 ? num(r[c.dur]) : null;
     if (sid && dur !== null && !sessions[sid]) sessions[sid] = { k, dur };
+    if (sid && score !== null && (type === "pre" || type === "post")) {
+      const p = pairs[sid] = pairs[sid] || {};
+      if (type === "pre") { p.pre = score; p.k = k; } else p.post = score;
+    }
   });
   Object.keys(sessions).forEach(id => {
     const s = sessions[id];
     res.minutes[s.k] = (res.minutes[s.k] || 0) + s.dur;
+  });
+  // 前後がそろった回だけ（どちらかが欠けた回は除く）
+  Object.keys(pairs).forEach(id => {
+    const p = pairs[id];
+    if (p.pre === undefined || p.post === undefined) return;
+    (res.gap[p.k] = res.gap[p.k] || []).push(p.post - p.pre);
+  });
+  return res;
+}
+
+// 日記タブ：diary_date ごとの体調（空欄を飛ばした、その日の最後の値）と、本文の有無
+//  { "2026-11-28": { cond: 3, text: true } }。タブが無い・空のとき（まだ 1 回も保存していない）は {}
+function readDiary() {
+  const sh = SpreadsheetApp.openById(SRC.mindful.id).getSheetByName(SRC.mindful.diary);
+  if (!sh || sh.getLastRow() < 2) return {};
+  const tz = sh.getParent().getSpreadsheetTimeZone();
+  const values = sh.getDataRange().getValues();
+  const head = values.shift().map(h => String(h).trim());
+  const c = { d: head.indexOf("diary_date"), cond: head.indexOf("condition"), text: head.indexOf("text") };
+  if (c.d < 0) throw new Error("diary_date の列がありません");
+  const res = {};
+  values.forEach(r => { // 1 回の保存＝1 行で、上から古い順に並んでいる
+    const k = toDateKey(r[c.d], tz); // 文字でも、スプシが日付に変えたものでも読む
+    if (!k) return;
+    const day = res[k] = res[k] || { cond: null, text: false };
+    const cond = c.cond >= 0 ? num(r[c.cond]) : null;
+    if (cond !== null) day.cond = cond;
+    if (c.text >= 0 && String(r[c.text]).trim() !== "") day.text = true;
   });
   return res;
 }
