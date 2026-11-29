@@ -10,8 +10,11 @@ const TZ = "Asia/Tokyo";
 const SRC = {
   temp: { id: "1j2KEg2Zt-DYyGMRcyaLYu-wyJa5uihp_LI3zjFw74M4", sheet: "温湿度ログ", device: "寝室用" },
   sober: { id: "1UbA41TZLzJPTDOPNTnQPIis1DsPAO3PBQREyEYezzbE", sheet: "バックアップ", label: "データ(JSON)" },
-  mindful: { id: "1k2farFGFWyqg0AT_ky4BPs1DlaEL5J_Fjq-yiqJQRe8", sheet: "記録", diary: "日記" }
+  mindful: { id: "1k2farFGFWyqg0AT_ky4BPs1DlaEL5J_Fjq-yiqJQRe8", sheet: "記録", diary: "日記" },
+  workout: { id: "1Mg8HWIb1UMOSsJvd6xmlbiUhxrNLCcI7lHiCRp35MN0", sheet: "運動ログ" }
 };
+// 運動アプリ（3UP）の種類。統合タブにはこの順で「〇〇_1or0」の列を作る
+const WORKOUT_KINDS = ["ラジオ体操・スクワット", "筋トレ", "有酸素"];
 
 // アプリと統合係が書くタブ（このスプシの中。なければ自動で作る）
 const TAB = { input: "入力", week: "週の記録", advice: "助言", merged: "統合", dict: "項目の説明" };
@@ -34,6 +37,9 @@ const DICT = [
   ["瞑想の前後差_点", "その日の瞑想の「終わった後の気分 − 始める前の気分」（1〜5 の差）。何回かした日は平均。プラス＝瞑想で気分が上がった。空欄＝瞑想なし（前後どちらかが欠けた回は除く）"],
   ["体調_1to3", "その日の夜に記録した体調。3＝良い、2＝ふつう、1＝悪い。何回か記録した日は最後の値。夜中 0〜4 時の記録は前の日に入る。空欄＝記録なし。※同じ行の睡眠は前の夜、体調・日記はその日の夜の分"],
   ["日記_1or0", "その日に日記（本文）を書いたか。1＝書いた、空欄＝書いていない"],
+  ["ラジオ体操・スクワット_1or0", "その日にラジオ体操・スクワットをしたか（運動アプリ3UP）。1＝した、0＝しなかった、空欄＝記録を始める前。前夜の睡眠への影響を見るときは前の日の行と比べる"],
+  ["筋トレ_1or0", "その日に筋トレをしたか（運動アプリ3UP）。1＝した、0＝しなかった、空欄＝記録を始める前"],
+  ["有酸素_1or0", "その日に有酸素運動をしたか（運動アプリ3UP）。1＝した、0＝しなかった、空欄＝記録を始める前"],
   ["〇〇_1or0（耳栓など）", "昨夜それを使ったか。1＝使った、0＝使っていない、空欄＝未入力"],
   ["今週の取り組み", "その週に試していること"],
   ["要確認", "記録ミスの可能性がある行。分析では注意する"]
@@ -291,15 +297,16 @@ function rebuild(ss) {
   const drink = safe("禁酒アプリ_db", readDrink, {});
   const mind = safe("マインドフルネスの記録", readMindful, { start: null, minutes: {}, mood: {}, gap: {}, days: {} });
   const diary = safe("日記", readDiary, {});
+  const work = safe("運動アプリ_db", readWorkout, { start: null, done: {} });
 
-  // 行を作る日：睡眠・朝の入力・マインドフルネス・日記のどれか 1 つでも記録がある日
+  // 行を作る日：睡眠・朝の入力・マインドフルネス・日記・運動のどれか 1 つでも記録がある日
   // （温湿度・飲酒はほぼ毎日あるので、行を作る理由にはしない）
-  const keys = Object.keys(sleep).concat(Object.keys(inp.byDate), Object.keys(mind.days), Object.keys(diary))
+  const keys = Object.keys(sleep).concat(Object.keys(inp.byDate), Object.keys(mind.days), Object.keys(diary), Object.keys(work.done))
     .filter((k, i, a) => a.indexOf(k) === i).sort();
   const header = ["日付", "曜日", "週", "就床時刻", "起床時刻", "在床時間_分", "睡眠時間_分", "睡眠効率_%",
     "中途覚醒_回", "自己評価_1to5", "寝室平均温度_℃", "寝室平均湿度_%", "前夜の飲酒_1or0", "前日の瞑想_分", "当日の気分_平均",
     "瞑想の前後差_点", "体調_1to3", "日記_1or0"]
-    .concat(inp.items.map(n => n + "_1or0"), ["今週の取り組み", "要確認"]);
+    .concat(WORKOUT_KINDS.map(n => n + "_1or0"), inp.items.map(n => n + "_1or0"), ["今週の取り組み", "要確認"]);
   const avg = list => (list && list.length ? round1(list.reduce((a, b) => a + b, 0) / list.length) : "");
   const rows = keys.map(k => {
     const s = sleep[k] || {};
@@ -320,6 +327,7 @@ function rebuild(ss) {
       dy ? blank(dy.cond) : "",
       dy && dy.text ? 1 : ""
     ].concat(
+      WORKOUT_KINDS.map(n => (work.start && k >= work.start ? (work.done[k] && work.done[k][n] ? 1 : 0) : "")),
       inp.items.map(n => (i ? blank(i.checks[n]) : "")),
       [weeks[isoWeek(k)] || "", flags(sleep[k])]
     );
@@ -442,6 +450,30 @@ function readDiary() {
   return res;
 }
 
+// 運動アプリ（3UP）の運動ログ：{ start: 最初の日, done: { "2026-11-29": { 筋トレ: true } } }
+// 取り消し（canceled=1）の行は数えない。知らない種類は無視する
+function readWorkout() {
+  const sh = SpreadsheetApp.openById(SRC.workout.id).getSheetByName(SRC.workout.sheet);
+  if (!sh) throw new Error("タブ「" + SRC.workout.sheet + "」がありません");
+  const res = { start: null, done: {} };
+  if (sh.getLastRow() < 2) return res;
+  const tz = sh.getParent().getSpreadsheetTimeZone();
+  const values = sh.getDataRange().getValues();
+  const head = values.shift().map(h => String(h).trim());
+  const c = { d: head.indexOf("date"), kind: head.indexOf("kind"), cancel: head.indexOf("canceled") };
+  if (c.d < 0 || c.kind < 0) throw new Error("date か kind の列がありません");
+  values.forEach(r => {
+    const k = toDateKey(r[c.d], tz);
+    if (!k) return;
+    if (!res.start || k < res.start) res.start = k;
+    if (c.cancel >= 0 && String(r[c.cancel]).trim() === "1") return;
+    const kind = String(r[c.kind]).trim();
+    if (WORKOUT_KINDS.indexOf(kind) < 0) return;
+    (res.done[k] = res.done[k] || {})[kind] = true;
+  });
+  return res;
+}
+
 // 「要確認」の印
 function flags(s) {
   if (!s) return "睡眠データなし";
@@ -470,6 +502,15 @@ function ensureSheets(ss) {
   make(TAB.advice, ["貼り付け日時", "対象の週", "助言"], [1, 2]);
   const dict = make(TAB.dict, ["列名", "説明"], []);
   if (dict) dict.getRange(2, 1, DICT.length, 2).setValues(DICT);
+  else addMissingDict(ss.getSheetByName(TAB.dict));
+}
+
+// 「項目の説明」タブにない列名の説明だけを下に足す（今ある行は書き換えない）
+function addMissingDict(sh) {
+  const last = sh.getLastRow();
+  const names = last > 0 ? sh.getRange(1, 1, last, 1).getValues().map(r => String(r[0]).trim()) : [];
+  const missing = DICT.filter(d => names.indexOf(d[0]) < 0);
+  if (missing.length) sh.getRange(last + 1, 1, missing.length, 2).setValues(missing);
 }
 
 // 入力タブ：{ items: ["耳栓", ...], byDate: { "2026-09-27": { wakeups, rating, checks: { 耳栓: 1 } } } }

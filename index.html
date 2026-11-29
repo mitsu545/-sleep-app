@@ -680,8 +680,9 @@
       } },
     mood: { label: "日中の気分", col: "当日の気分_平均", fmt: v => v.toFixed(1), diff: v => `${sign(v)}${Math.abs(v).toFixed(1)}`, axis: scale5 }
   };
-  // 「昨夜使ったもの」の列（飲酒は自動、日記はその日の夜の記録なので外す）
-  const isItemCol = h => /_1or0$/.test(h) && h !== "前夜の飲酒_1or0" && h !== "日記_1or0";
+  // 「昨夜使ったもの」の列（飲酒は自動、日記と運動（3UP）はその日の記録なので外す）
+  const NOT_ITEMS = ["前夜の飲酒_1or0", "日記_1or0", "ラジオ体操・スクワット_1or0", "筋トレ_1or0", "有酸素_1or0"];
+  const isItemCol = h => /_1or0$/.test(h) && NOT_ITEMS.indexOf(h) < 0;
   // 色分け・点・くらべるの行（飲酒・瞑想は自動、残りは毎朝の入力）
   function trendFactors() {
     return [
