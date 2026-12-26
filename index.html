@@ -809,11 +809,16 @@
   }
   // GAS から届いた最新の中身を表示し、次回すぐ出せるようにこの端末に保存する
   function setData(next) {
+    const dayChanged = !!data && data.today !== next.today;
     data = next;
     fresh = true;
     cachedAt = Date.now();
     lsSet(LS_CACHE, JSON.stringify({ at: cachedAt, data }));
     renderAll();
+    if (dayChanged) {
+      tr.sel = null;   // グラフの選択を今日に戻す
+      if (!$("input").hidden) { openInput(); toast("日付が変わったので、入力欄を今日の分にしました", 4000); }
+    }
   }
   // 前回の結果のまま保存すると日付がずれることがあるので、最新を取得できてから保存する
   function needFresh() {
@@ -836,6 +841,13 @@
     }
   }
   $("retry").addEventListener("click", reload);
+  // 開きっぱなしで日付が変わったら、前に出たときに今日の分を読み直す（読めるまで保存はできない）
+  const jstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !data || !lsGet(LS_URL) || data.today === jstToday()) return;
+    fresh = false;
+    reload();
+  });
 
   show("home");
   if (lsGet(LS_URL)) {
