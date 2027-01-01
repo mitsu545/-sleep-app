@@ -365,6 +365,7 @@
   let data = null;   // GAS から届いた中身（payload）
   let fresh = false;       // 今回開いてから、最新を取得できたか
   let cachedAt = null;     // 表示中の前回の結果を保存した時刻
+  let loading = 0, loadStartedAt = 0, saves = 0;   // 読み込み中の数・最後に読み込みを始めた時刻・保存できた回数
   const form = { wakeups: 0, rating: null, pressed: new Set(), extra: [] };
 
   // ---- GAS との通信 ----
@@ -386,6 +387,7 @@
     let json;
     try { json = await res.json(); } catch (e) { throw new Error("返事を読めませんでした。設定の URL が正しいか確認してください"); }
     if (!json.ok) throw new Error(json.error || "エラーが起きました");
+    if (action !== "load") saves++;
     return json;
   }
 
@@ -476,7 +478,7 @@
     $("night-meta").textContent = `${mdShort(addDays(t, -1))} → ${mdShort(t)}`;
     const r = rowOf(t);
     if (!r || isBlank(r["睡眠時間_分"])) {
-      $("night-body").innerHTML = '<p class="empty">昨夜の睡眠データはまだ届いていません。<br>Sleep Meister を閉じると届きます。</p>';
+      $("night-body").innerHTML = '<p class="empty">昨夜の睡眠データはまだ届いていません。<br>Sleep Meister を閉じると届きます。</p><button type="button" class="link-btn" id="reload-sleep">もう一度読み込む</button>';
     } else {
       const pos = hhmm => {
         const [h, m] = hhmm.split(":").map(Number);
@@ -535,11 +537,15 @@
     form.extra = [];
     $("add-row").hidden = true;
     $("input-eyebrow").textContent = `${md(data.today)}起床分`;
+    renderInputSub();
+    renderForm();
+  }
+  // 入力画面の上の睡眠の表示（読み直したときは、入力中の欄に触らずここだけ更新する）
+  function renderInputSub() {
     const r = rowOf(data.today);
     $("input-sub").textContent = r && !isBlank(r["睡眠時間_分"])
       ? `昨夜 ${r["就床時刻"] || "—"} → ${r["起床時刻"] || "—"} ・ 睡眠 ${hm(r["睡眠時間_分"])}（自動で記録済み）`
       : "昨夜の睡眠データはまだ届いていません（入力は先にできます）";
-    renderForm();
   }
   function renderForm() {
     $("wake-count").innerHTML = `${form.wakeups}<small>回</small>`;
@@ -828,24 +834,45 @@
     renderHome();
     renderWeek();
     renderTrend();
+    renderInputSub();
     if (data.warnings && data.warnings.length) setStatus("⚠️ " + data.warnings.join(" ／ "));
     else setStatus("");
   }
   async function reload() {
     const hasOld = !!data && !fresh;
     setStatus(hasOld ? `前回の表示（${clock(cachedAt)} 時点）・最新を取得中…` : "読み込み中…");
+    const savesBefore = saves;
+    loading++;
+    loadStartedAt = Date.now();
     try {
-      setData(await api("load"));
+      const next = await api("load");
+      if (saves === savesBefore) setData(next);   // 待っている間に保存できたら、保存の返事のほうが新しいので使わない
     } catch (e) {
       setStatus(data ? `最新を取得できませんでした。前回の表示のままです（${e.message}）` : e.message, true);
+    } finally {
+      loading--;
     }
   }
   $("retry").addEventListener("click", reload);
+  const sleepMissing = () => { const r = rowOf(data.today); return !r || isBlank(r["睡眠時間_分"]); };
+  // 書きかけの「今週の取り組み」があるときは、読み直すと消えるので読み直さない
+  const focusEdited = () => { const w = data.weeks.find(x => x.week === data.thisWeek); return $("focus-text").value !== (w ? w.text : ""); };
+  $("night-body").addEventListener("click", e => {
+    const b = e.target.closest("#reload-sleep");
+    if (!b) return;
+    if (focusEdited()) return toast("「今週の取り組み」が書きかけです。「週の記録」で保存してから押してください", 4000);
+    run(b, "読み込み中…", async () => {
+      await reload();
+      if (sleepMissing() && !$("status").classList.contains("is-error")) toast("まだ届いていません");
+    });
+  });
   // 開きっぱなしで日付が変わったら、前に出たときに今日の分を読み直す（読めるまで保存はできない）
+  // 昨夜の睡眠がまだ無いときも読み直す（読み込み中と、前の読み込みから 10 秒以内は何もしない）
   const jstToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible" || !data || !lsGet(LS_URL) || data.today === jstToday()) return;
-    fresh = false;
+    if (document.visibilityState !== "visible" || !data || !lsGet(LS_URL)) return;
+    if (data.today !== jstToday()) fresh = false;
+    else if (!sleepMissing() || focusEdited() || loading || Date.now() - loadStartedAt < 10000) return;
     reload();
   });
 
