@@ -602,17 +602,23 @@
   }));
 
   // ---- 週の記録 ----
+  let focusShown = "";   // 「今週の取り組み」の欄にアプリが入れた文。今の欄と違えば書きかけ
   function renderWeek() {
     $("week-eyebrow").textContent = `${data.thisWeek} ・ ${md(data.thisWeekStart)}〜${md(addDays(data.thisWeekStart, 6))}`;
     const w = data.weeks.find(x => x.week === data.thisWeek);
-    $("focus-text").value = w ? w.text : "";
+    const box = $("focus-text"), text = String(w ? w.text : "").replace(/\r\n?/g, "\n");
+    if (box.value === focusShown) box.value = text;   // 書きかけは上書きしない
+    focusShown = text;
     $("history").innerHTML = data.advices.length
       ? data.advices.map(a => `<li><span class="meta">${esc(a.week)} ・ ${mdShort(a.at.slice(0, 10))} に貼り付け</span><p>${esc(a.text)}</p></li>`).join("")
       : '<li><p class="empty">まだありません。</p></li>';
   }
   $("save-week").addEventListener("click", e => run(e.currentTarget, "保存中…", async () => {
     needFresh();
-    setData(await api("saveWeek", { week: data.thisWeek, start: data.thisWeekStart, text: $("focus-text").value }));
+    const sent = $("focus-text").value;
+    const next = await api("saveWeek", { week: data.thisWeek, start: data.thisWeekStart, text: sent });
+    if ($("focus-text").value === sent) focusShown = sent;   // 保存できたので、保存された文に差し替えてよい
+    setData(next);
     toast("今週の取り組みを保存しました");
   }));
   $("save-advice").addEventListener("click", e => run(e.currentTarget, "保存中…", async () => {
